@@ -53,11 +53,14 @@ export function MetronomeScreen() {
 
   const engineRef = useRef<MetronomeEngine | null>(null);
   const [lastBeat, setLastBeat] = useState<BeatEvent | null>(null);
+  const [audioReady, setAudioReady] = useState(false);
 
   // Hydrate settings on mount
   useEffect(() => {
     hydrate();
-    clickSynth.load().catch(() => {});
+    clickSynth.load()
+      .then(() => setAudioReady(true))
+      .catch(() => setAudioReady(false));
     return () => {
       engineRef.current?.stop();
     };
@@ -101,6 +104,7 @@ export function MetronomeScreen() {
         {/* Header */}
         <View style={styles.header}>
           <Text style={styles.screenTitle}>METRONOME</Text>
+          <View style={[styles.audioDot, audioReady && styles.audioDotReady]} />
         </View>
 
         {/* Beat indicator */}
@@ -179,11 +183,20 @@ export function MetronomeScreen() {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: COLORS.bg },
   scroll: { padding: SPACING.lg, paddingBottom: SPACING.xxl },
-  header: { marginBottom: SPACING.xl },
+  header: { marginBottom: SPACING.xl, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   screenTitle: {
     ...TYPOGRAPHY.label,
     color: COLORS.textSecondary,
     letterSpacing: 3,
+  },
+  audioDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: COLORS.textDisabled,
+  },
+  audioDotReady: {
+    backgroundColor: COLORS.accent,
   },
   bpmSection: { alignItems: 'center', marginBottom: SPACING.xl },
   bpmValue: { ...TYPOGRAPHY.bpmLarge, color: COLORS.textPrimary },
