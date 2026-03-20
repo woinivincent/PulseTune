@@ -11,6 +11,7 @@
       "resizeMode": "contain",
       "backgroundColor": "#0a0a0a"
     },
+    "newArchEnabled": true,
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.pulsetune.app",
