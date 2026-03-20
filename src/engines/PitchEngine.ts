@@ -1,24 +1,38 @@
 /**
  * PitchEngine.ts
  *
- * Defines the PitchEngineInterface contract and provides a MockPitchEngine
- * for development. Swap in RealPitchEngine (DSP) without touching any UI code.
+ * PitchEngineInterface + MockPitchEngine (dev/simulator) + RealPitchEngine (device).
+ *
+ * RealPitchEngine pipeline:
+ *   MicrophoneCapture (WAV recording cycle)
+ *     → FrequencyAnalyser (autocorrelation)
+ *       → detectNote() + cents offset
+ *         → stability smoothing
+ *           → PitchResult callback
+ *
+ * ⚠️  PLATFORM NOTES:
+ *   iOS:     fully functional with real audio.
+ *   Android: MicrophoneCapture will record but WAV parsing returns null
+ *            (Android does not output WAV via expo-av). Engine will produce
+ *            no-signal results. Native module required for real Android pitch.
+ *            See MicrophoneCapture.ts for details.
  *
  * ⚠️  HUMAN VALIDATION REQUIRED:
- *   - The RealPitchEngine will need a native module for real-time PCM access.
- *   - expo-av recording + JS FFT (e.g. fft.js) may introduce 50–200 ms latency.
- *   - For < 20 ms latency, use a JSI/Turbo Module with direct AudioUnit (iOS)
- *     or Oboe (Android) callbacks and run the YIN algorithm in C++.
- *   - Autocorrelation in pure JS is viable for learning apps; professionals
- *     will notice the lag on guitar/bass lower strings.
- *
- * ⚠️  PERFORMANCE NOTE:
- *   - Do NOT run FFT on the JS thread at > 30 fps. Use a worklet or native thread.
- *   - Stability smoothing should be done inside the engine, not in the UI.
+ *   - Run on a real iOS device with a guitar/voice and verify cents accuracy.
+ *   - Check that STABILITY_WINDOW frames accumulate correctly (~1.5s at 5fps).
+ *   - Pluck low E string (82 Hz) and verify detection — longest period, hardest case.
  */
 
-import { PitchResult, TuningReference, STANDARD_TUNING, STABILITY_WINDOW, STABILITY_THRESHOLD_CENTS } from './PitchTypes';
+import {
+  PitchResult,
+  TuningReference,
+  STANDARD_TUNING,
+  STABILITY_WINDOW,
+  STABILITY_THRESHOLD_CENTS,
+} from './PitchTypes';
 import { detectNote, stdDev } from './FrequencyMath';
+import { detectFrequency } from './FrequencyAnalyser';
+import { MicrophoneCapture } from './MicrophoneCapture';
 
 // ─── Interface ────────────────────────────────────────────────────────────────
 
@@ -29,7 +43,7 @@ export interface PitchEngineInterface {
   isActive(): boolean;
 }
 
-// ─── Mock implementation (no audio) ──────────────────────────────────────────
+// ─── Mock implementation (simulator / unit tests) ─────────────────────────────
 
 export class MockPitchEngine implements PitchEngineInterface {
   private tuningRef: TuningReference = STANDARD_TUNING;
@@ -40,11 +54,7 @@ export class MockPitchEngine implements PitchEngineInterface {
   async start(onResult: (result: PitchResult) => void): Promise<void> {
     if (this.running) return;
     this.running = true;
-
-    this.intervalId = setInterval(() => {
-      const result = this.generateMockResult();
-      onResult(result);
-    }, 80); // ~12 fps, realistic for pitch display
+    this.intervalId = setInterval(() => onResult(this.mockResult()), 80);
   }
 
   async stop(): Promise<void> {
@@ -56,70 +66,57 @@ export class MockPitchEngine implements PitchEngineInterface {
     this.recentCents = [];
   }
 
-  setTuningReference(ref: TuningReference): void {
-    this.tuningRef = ref;
-  }
+  setTuningReference(ref: TuningReference): void { this.tuningRef = ref; }
+  isActive(): boolean { return this.running; }
 
-  isActive(): boolean {
-    return this.running;
-  }
-
-  // Generates plausible mock pitch data centred around A4 with drift
-  private generateMockResult(): PitchResult {
+  private mockResult(): PitchResult {
     const now = Date.now();
-    // Simulate a held A4 note with ±15 cents drift and occasional silence
-    const silenceChance = Math.random() < 0.1;
-    if (silenceChance) {
+    if (Math.random() < 0.1) {
       return { frequencyHz: null, note: null, centsOffset: 0, confidence: 0, isStable: false, timestamp: now };
     }
-
-    const baseCents = 10 * Math.sin(now / 3000); // slow wobble
-    const noiseCents = (Math.random() - 0.5) * 8;
-    const totalCents = baseCents + noiseCents;
-
-    // A4 = 440 Hz adjusted by cents offset
-    const hz = this.tuningRef.a4Hz * Math.pow(2, totalCents / 1200);
+    const drift = 10 * Math.sin(now / 3000) + (Math.random() - 0.5) * 8;
+    const hz = this.tuningRef.a4Hz * Math.pow(2, drift / 1200);
     const { note, cents } = detectNote(hz, this.tuningRef);
-    const confidence = 0.7 + Math.random() * 0.3;
-
     this.recentCents = [...this.recentCents.slice(-(STABILITY_WINDOW - 1)), cents];
     const isStable =
       this.recentCents.length === STABILITY_WINDOW &&
       stdDev(this.recentCents) < STABILITY_THRESHOLD_CENTS;
-
     return {
       frequencyHz: Math.round(hz * 100) / 100,
       note,
       centsOffset: Math.round(cents * 10) / 10,
-      confidence,
+      confidence: 0.7 + Math.random() * 0.3,
       isStable,
       timestamp: now,
     };
   }
 }
 
-// ─── Real implementation placeholder ────────────────────────────────────────
+// ─── Real implementation ───────────────────────────────────────────────────────
 
-/**
- * ⚠️  HUMAN VALIDATION REQUIRED:
- * Replace this stub with a real YIN/autocorrelation implementation.
- * The class must satisfy PitchEngineInterface — the contract tests in
- * __tests__/engines/PitchEngine.test.ts will verify this.
- */
 export class RealPitchEngine implements PitchEngineInterface {
   private tuningRef: TuningReference = STANDARD_TUNING;
   private running = false;
+  private capture = new MicrophoneCapture();
+  private recentCents: number[] = [];
+  private onResult: ((r: PitchResult) => void) | null = null;
 
-  async start(_onResult: (result: PitchResult) => void): Promise<void> {
+  async start(onResult: (result: PitchResult) => void): Promise<void> {
+    if (this.running) return;
+    this.onResult = onResult;
     this.running = true;
-    throw new Error(
-      'RealPitchEngine is not yet implemented. Use MockPitchEngine for development. ' +
-      'Implement microphone capture + YIN algorithm + smoothing here.',
-    );
+    this.recentCents = [];
+
+    await this.capture.start((samples, sampleRate) => {
+      this.processSamples(samples, sampleRate);
+    });
   }
 
   async stop(): Promise<void> {
     this.running = false;
+    this.onResult = null;
+    this.recentCents = [];
+    await this.capture.stop();
   }
 
   setTuningReference(ref: TuningReference): void {
@@ -129,9 +126,47 @@ export class RealPitchEngine implements PitchEngineInterface {
   isActive(): boolean {
     return this.running;
   }
+
+  private processSamples(samples: Float32Array, sampleRate: number): void {
+    if (!this.running || !this.onResult) return;
+
+    const now = Date.now();
+    const analysis = detectFrequency(samples, sampleRate);
+
+    if (!analysis) {
+      // No pitch detected (silence or noisy signal)
+      this.recentCents = [];
+      this.onResult({
+        frequencyHz: null,
+        note: null,
+        centsOffset: 0,
+        confidence: 0,
+        isStable: false,
+        timestamp: now,
+      });
+      return;
+    }
+
+    const { note, cents } = detectNote(analysis.frequencyHz, this.tuningRef);
+
+    // Stability: require STABILITY_WINDOW consecutive frames with low cents variance
+    this.recentCents = [...this.recentCents.slice(-(STABILITY_WINDOW - 1)), cents];
+    const isStable =
+      this.recentCents.length === STABILITY_WINDOW &&
+      stdDev(this.recentCents) < STABILITY_THRESHOLD_CENTS;
+
+    this.onResult({
+      frequencyHz: analysis.frequencyHz,
+      note,
+      centsOffset: Math.round(cents * 10) / 10,
+      confidence: analysis.confidence,
+      isStable,
+      timestamp: now,
+    });
+  }
 }
 
-// ─── Factory ─────────────────────────────────────────────────────────────────
+// ─── Factory ──────────────────────────────────────────────────────────────────
 
 export function createPitchEngine(mock = true): PitchEngineInterface {
   return mock ? new MockPitchEngine() : new RealPitchEngine();
