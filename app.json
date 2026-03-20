@@ -1,0 +1,38 @@
+{
+  "expo": {
+    "name": "PulseTune",
+    "slug": "pulsetune",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0a0a0a"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.pulsetune.app",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "PulseTune needs microphone access to detect pitch in real time."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0a0a0a"
+      },
+      "package": "com.pulsetune.app",
+      "permissions": ["RECORD_AUDIO"]
+    },
+    "plugins": [
+      [
+        "expo-av",
+        {
+          "microphonePermission": "PulseTune needs microphone access to detect pitch in real time."
+        }
+      ]
+    ]
+  }
+}
